@@ -568,7 +568,7 @@ body {
   display: none;
   position: absolute;
   left: 24px;
-  bottom: 12px;
+  top: 12px;
   padding: 5px 9px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
