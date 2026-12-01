@@ -579,22 +579,18 @@ body {
   pointer-events: none;
 }
 
-.page-cover.has-custom-image .cover-drag-hint {
+.page-cover.is-adjusting .cover-drag-hint {
   display: block;
-  opacity: 0;
-  transition: opacity 0.2s;
-}
-
-.page-cover.has-custom-image:hover .cover-drag-hint {
   opacity: 1;
+  transition: opacity 0.2s;
 }
 
 .cover-controls {
   position: absolute;
   bottom: 12px;
   right: 24px;
-  display: flex;
-  gap: 6px;
+  width: 40px;
+  height: 40px;
   opacity: 0;
   transition: opacity 0.2s;
 }
@@ -603,21 +599,69 @@ body {
   opacity: 1;
 }
 
-.cover-pill-btn {
+.cover-icon-btn {
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: rgba(22, 21, 19, 0.78);
   backdrop-filter: blur(6px);
   border: 1px solid var(--border-strong);
   color: var(--text-primary);
-  font-size: 11.5px;
-  padding: 5px 10px;
   border-radius: var(--radius-sm);
   cursor: pointer;
   transition: all 0.15s;
 }
 
-.cover-pill-btn:hover {
+.cover-icon-btn:hover,
+.cover-icon-btn[aria-expanded="true"] {
   border-color: var(--accent-warm);
   color: var(--accent-warm);
+}
+
+.cover-action-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  min-width: 176px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: rgba(22, 21, 19, 0.94);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow-soft);
+}
+
+.cover-action-menu[hidden] {
+  display: none;
+}
+
+.cover-menu-item {
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.cover-menu-item:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--accent-warm);
+}
+
+.cover-menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* Page Content Container */
@@ -1002,7 +1046,7 @@ body {
     right: 12px;
   }
 
-  .page-cover.has-custom-image .cover-drag-hint {
+  .page-cover.is-adjusting .cover-drag-hint {
     left: 12px;
     opacity: 1;
     font-size: 10px;

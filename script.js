@@ -44,6 +44,9 @@ const searchInput = document.getElementById('searchInput');
 const emptyStateEl = document.getElementById('emptyState');
 const editorScrollEl = document.getElementById('editorScroll');
 const pageCoverEl = document.getElementById('pageCover');
+const coverMenuButton = document.getElementById('coverMenuButton');
+const coverActionMenu = document.getElementById('coverActionMenu');
+const alignCoverBtn = document.getElementById('alignCoverBtn');
 const pageIconBtn = document.getElementById('pageIconBtn');
 const emojiPopover = document.getElementById('emojiPopover');
 const pageTitleInput = document.getElementById('pageTitleInput');
@@ -440,6 +443,10 @@ function renderActivePage() {
     pageCoverEl.classList.remove('has-custom-image');
     pageCoverEl.style.background = COVER_GRADIENTS[(page.coverIndex || 0) % COVER_GRADIENTS.length];
   }
+  pageCoverEl.classList.remove('is-adjusting');
+  coverActionMenu.hidden = true;
+  coverMenuButton.setAttribute('aria-expanded', 'false');
+  alignCoverBtn.disabled = !page.coverImage;
   const safeEmoji = page.emoji || '\u{1F56F}\uFE0F';
   pageIconBtn.textContent = safeEmoji;
   pageTitleInput.value = page.title || '';
@@ -882,6 +889,22 @@ function bindEvents() {
   });
 
   let coverDrag = null;
+  const closeCoverMenu = () => {
+    coverActionMenu.hidden = true;
+    coverMenuButton.setAttribute('aria-expanded', 'false');
+  };
+
+  coverMenuButton.addEventListener('click', () => {
+    coverActionMenu.hidden = !coverActionMenu.hidden;
+    coverMenuButton.setAttribute('aria-expanded', String(!coverActionMenu.hidden));
+  });
+
+  alignCoverBtn.addEventListener('click', () => {
+    if (!getActivePage()?.coverImage) return;
+    pageCoverEl.classList.add('is-adjusting');
+    closeCoverMenu();
+  });
+
   pageCoverEl.addEventListener('pointerdown', (event) => {
     const page = getActivePage();
     if (!page?.coverImage || event.target.closest('.cover-controls') || event.button !== 0) return;
@@ -924,6 +947,7 @@ function bindEvents() {
     const moved = coverDrag.moved;
     coverDrag = null;
     pageCoverEl.classList.remove('is-dragging');
+    pageCoverEl.classList.remove('is-adjusting');
     if (moved) {
       touchActivePage(getActivePage());
       saveState();
@@ -1009,6 +1033,9 @@ function bindEvents() {
   document.addEventListener('click', (e) => {
     if (!emojiPopover.contains(e.target) && e.target !== pageIconBtn) {
       emojiPopover.classList.remove('open');
+    }
+    if (!pageCoverEl.querySelector('.cover-controls').contains(e.target)) {
+      closeCoverMenu();
     }
     if (!slashMenu.contains(e.target)) {
       closeSlashMenu();
