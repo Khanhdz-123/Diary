@@ -551,7 +551,42 @@ body {
   background-position: center;
   background-size: cover;
   background-repeat: no-repeat;
-  transition: background 0.3s ease;
+  transition: background-color 0.3s ease;
+}
+
+.page-cover.has-custom-image {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.page-cover.is-dragging {
+  cursor: grabbing;
+}
+
+.cover-drag-hint {
+  display: none;
+  position: absolute;
+  left: 24px;
+  bottom: 12px;
+  padding: 5px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: rgba(22, 21, 19, 0.78);
+  backdrop-filter: blur(6px);
+  color: var(--text-primary);
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.page-cover.has-custom-image .cover-drag-hint {
+  display: block;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.page-cover.has-custom-image:hover .cover-drag-hint {
+  opacity: 1;
 }
 
 .cover-controls {
@@ -965,6 +1000,12 @@ body {
   .cover-controls {
     opacity: 1;
     right: 12px;
+  }
+
+  .page-cover.has-custom-image .cover-drag-hint {
+    left: 12px;
+    opacity: 1;
+    font-size: 10px;
   }
 
   .page-container {

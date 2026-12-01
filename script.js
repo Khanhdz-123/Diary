@@ -431,8 +431,13 @@ function renderActivePage() {
   editorScrollEl.style.display = 'block';
 
   if (page.coverImage) {
-    pageCoverEl.style.background = `url("${page.coverImage}") center / cover no-repeat`;
+    const coverPositionY = Number.isFinite(page.coverPositionY)
+      ? Math.min(100, Math.max(0, page.coverPositionY))
+      : 50;
+    pageCoverEl.classList.add('has-custom-image');
+    pageCoverEl.style.background = `url("${page.coverImage}") center ${coverPositionY}% / cover no-repeat`;
   } else {
+    pageCoverEl.classList.remove('has-custom-image');
     pageCoverEl.style.background = COVER_GRADIENTS[(page.coverIndex || 0) % COVER_GRADIENTS.length];
   }
   const safeEmoji = page.emoji || '\u{1F56F}\uFE0F';
@@ -876,6 +881,58 @@ function bindEvents() {
     renderSidebar();
   });
 
+  let coverDrag = null;
+  pageCoverEl.addEventListener('pointerdown', (event) => {
+    const page = getActivePage();
+    if (!page?.coverImage || event.target.closest('.cover-controls') || event.button !== 0) return;
+
+    const coverPositionY = Number.isFinite(page.coverPositionY)
+      ? Math.min(100, Math.max(0, page.coverPositionY))
+      : 50;
+    coverDrag = {
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      startPosition: coverPositionY,
+      moved: false
+    };
+    pageCoverEl.classList.add('is-dragging');
+    pageCoverEl.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  });
+
+  pageCoverEl.addEventListener('pointermove', (event) => {
+    if (!coverDrag || event.pointerId !== coverDrag.pointerId) return;
+
+    const page = getActivePage();
+    if (!page) return;
+    const deltaY = event.clientY - coverDrag.startY;
+    const nextPosition = Math.min(100, Math.max(
+      0,
+      coverDrag.startPosition - (deltaY / pageCoverEl.clientHeight) * 100
+    ));
+    const currentPosition = Number.isFinite(page.coverPositionY) ? page.coverPositionY : 50;
+    if (nextPosition === currentPosition) return;
+
+    page.coverPositionY = nextPosition;
+    pageCoverEl.style.backgroundPosition = `center ${nextPosition}%`;
+    coverDrag.moved = true;
+  });
+
+  const finishCoverDrag = (event) => {
+    if (!coverDrag || (event && event.pointerId !== coverDrag.pointerId)) return;
+
+    const moved = coverDrag.moved;
+    coverDrag = null;
+    pageCoverEl.classList.remove('is-dragging');
+    if (moved) {
+      touchActivePage(getActivePage());
+      saveState();
+    }
+  };
+  pageCoverEl.addEventListener('pointerup', finishCoverDrag);
+  pageCoverEl.addEventListener('pointercancel', finishCoverDrag);
+  pageCoverEl.addEventListener('lostpointercapture', finishCoverDrag);
+
   document.getElementById('changeCoverBtn').addEventListener('click', () => {
     document.getElementById('coverImageInput').click();
   });
@@ -886,10 +943,13 @@ function bindEvents() {
     if (!page || !file) return;
 
     const previousCover = page.coverImage;
+    const previousPosition = page.coverPositionY;
     try {
       page.coverImage = await resizeCoverImage(file);
+      page.coverPositionY = 50;
       if (!saveState()) {
         page.coverImage = previousCover;
+        page.coverPositionY = previousPosition;
       }
       renderActivePage();
     } catch (error) {
