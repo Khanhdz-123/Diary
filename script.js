@@ -1,6 +1,19 @@
-const STORAGE_KEY = 'cozy_warm_dark_journal_v1';
+import { auth, db } from './firebase.js';
+import { onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
+import { doc, getDoc, setDoc } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
+
+const LEGACY_STORAGE_KEY = 'cozy_warm_dark_journal_v1';
 const USERS_STORAGE_KEY = 'cozy_journal_users_v1';
 const SESSION_STORAGE_KEY = 'cozy_journal_session_v1';
+const JOURNAL_PREFIX = 'cozy_journal_data_';
+
+let firebaseUser = null;
+let firestoreReady = false;
+let firestoreSaveTimer = null;
+let pendingFirestoreSave = null;
+let firestoreSaveQueue = Promise.resolve();
+let saveRevision = 0;
+let lastFirestoreSaveError = '';
 
 const COVER_GRADIENTS = [
   'linear-gradient(120deg, #2C2722 0%, #4A4034 55%, #1E1C19 100%)',
@@ -10,8 +23,13 @@ const COVER_GRADIENTS = [
   'linear-gradient(120deg, #22201E 0%, #35312C 100%)'
 ];
 
-const EMOJIS = ['☕', '🕯️', '📖', '🍂', '🪴', '✍️', '🌙', '🎧', '🪵', '💡', '🍵', '🧭', '📌', '🎨', '💻', '✨', '🏡', '🧸'];
+const EMOJIS = [
+  '\u2615', '\u{1F56F}\uFE0F', '\u{1F4D6}', '\u{1F342}', '\u{1F331}', '\u270D\uFE0F',
+  '\u{1F319}', '\u{1F3A7}', '\u{1FA91}', '\u{1F4A1}', '\u{1F375}', '\u{1F9ED}',
+  '\u{1F4CC}', '\u{1F3A8}', '\u{1F4BB}', '\u2728', '\u{1F3E1}', '\u{1F9F8}'
+];
 
+let currentUser = null;
 let state = {
   pages: [],
   activePageId: null,
@@ -36,6 +54,7 @@ const topbarEmoji = document.getElementById('topbarEmoji');
 const topbarTitle = document.getElementById('topbarTitle');
 const wordCountEl = document.getElementById('wordCount');
 const saveStatusEl = document.getElementById('saveStatus');
+const cloudLoadingEl = document.getElementById('cloudLoading');
 const slashMenu = document.getElementById('slashMenu');
 const userAvatarEl = document.getElementById('userAvatar');
 const currentUserNameEl = document.getElementById('currentUserName');
@@ -58,28 +77,124 @@ function getActiveSessionUser() {
   }
 }
 
-function renderUserProfile() {
-  const user = getActiveSessionUser();
-  if (!user) {
-    userAvatarEl.textContent = 'N';
-    currentUserNameEl.textContent = 'Khách';
-    currentUserEmailEl.textContent = 'Chưa đăng nhập phiên';
-    return;
+function getJournalStorageKey() {
+  return currentUser ? `${JOURNAL_PREFIX}${currentUser.id}` : LEGACY_STORAGE_KEY;
+}
+
+function applyJournalData(data) {
+  state.pages = Array.isArray(data?.pages) ? data.pages : [];
+  state.activePageId = state.pages.some(page => page.id === data?.activePageId)
+    ? data.activePageId
+    : (state.pages[0]?.id || null);
+}
+
+function parseStoredJournalData(raw, key) {
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`Không thể đọc dữ liệu cũ (${key}): ${error.message}`);
   }
 
-  const displayName = user.name || user.email?.split('@')[0] || 'Người dùng';
+  if (Array.isArray(parsed)) {
+    return { pages: parsed, activePageId: parsed[0]?.id || null };
+  }
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.pages)) {
+    throw new Error(`Dữ liệu cũ trong ${key} không đúng định dạng nhật ký.`);
+  }
+  return { pages: parsed.pages, activePageId: parsed.activePageId || null };
+}
+
+function loadLocalJournalData({ copyLegacy = true } = {}) {
+  const userKey = getJournalStorageKey();
+  let saved = localStorage.getItem(userKey);
+
+  if (!saved) {
+    const legacySaved = localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (legacySaved) {
+      saved = legacySaved;
+      if (copyLegacy) localStorage.setItem(userKey, legacySaved);
+    }
+  }
+
+  if (!saved) {
+    return { pages: [], activePageId: null };
+  }
+
+  try {
+    return parseStoredJournalData(saved, userKey);
+  } catch {
+    return { pages: [], activePageId: null };
+  }
+}
+
+function getLocalMigrationData(uid) {
+  const keys = new Set([
+    getJournalStorageKey(),
+    `${JOURNAL_PREFIX}oauth-${uid}`,
+    LEGACY_STORAGE_KEY
+  ]);
+  const migrationKeys = [];
+  const pages = [];
+  const pageIds = new Set();
+  let activePageId = null;
+
+  for (const key of keys) {
+    const raw = localStorage.getItem(key);
+    if (!raw) continue;
+
+    const data = parseStoredJournalData(raw, key);
+    migrationKeys.push(key);
+    for (const page of data.pages) {
+      if (!page || typeof page !== 'object') continue;
+      if (page.id && pageIds.has(page.id)) continue;
+      pages.push(page);
+      if (page.id) pageIds.add(page.id);
+    }
+    if (!activePageId && pageIds.has(data.activePageId)) {
+      activePageId = data.activePageId;
+    }
+  }
+
+  return {
+    data: { pages, activePageId: activePageId || pages[0]?.id || null },
+    keys: migrationKeys
+  };
+}
+
+async function loadFirestoreJournal(uid) {
+  const userDocument = doc(db, 'users', uid);
+  const snapshot = await getDoc(userDocument);
+  const cloudData = snapshot.exists() ? snapshot.data() : null;
+  if (Array.isArray(cloudData?.pages) && cloudData.pages.length > 0) {
+    return cloudData;
+  }
+
+  const migration = getLocalMigrationData(uid);
+  if (migration.keys.length === 0) {
+    return cloudData || { pages: [], activePageId: null };
+  }
+
+  await setDoc(userDocument, migration.data, { merge: true });
+  migration.keys.forEach(key => localStorage.removeItem(key));
+  return migration.data;
+}
+
+function renderUserProfile() {
+  if (!currentUser) return;
+  const displayName = currentUser.name || currentUser.email?.split('@')[0] || 'Người dùng';
   const initial = displayName.charAt(0).toUpperCase();
   currentUserNameEl.textContent = displayName;
-  currentUserEmailEl.textContent = user.email || '';
+  currentUserEmailEl.textContent = currentUser.email || '';
 
-  if (!user.photoURL) {
+  if (!currentUser.photoURL) {
     userAvatarEl.textContent = initial;
     return;
   }
 
   userAvatarEl.innerHTML = '';
   const img = document.createElement('img');
-  img.src = user.photoURL;
+  img.src = currentUser.photoURL;
   img.alt = displayName;
   img.referrerPolicy = 'no-referrer';
   img.addEventListener('error', () => {
@@ -89,64 +204,146 @@ function renderUserProfile() {
 }
 
 async function handleLogout() {
-  localStorage.removeItem(SESSION_STORAGE_KEY);
-
   try {
-    const { initializeApp, getApps } = await import('https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js');
-    const { getAuth, signOut } = await import('https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js');
-    if (getApps().length > 0) {
-      const auth = getAuth(getApps()[0]);
-      if (auth.currentUser) {
-        await signOut(auth);
-      }
-    }
-  } catch {
-    // Bỏ qua nếu phiên hiện tại chỉ lưu ở localStorage
+    await flushPendingFirestoreSave();
+    await firestoreSaveQueue;
+    if (auth.currentUser) await signOut(auth);
+  } catch (error) {
+    alert(`Không thể đăng xuất Firebase: ${error.message}`);
+    return;
   }
 
+  localStorage.removeItem(SESSION_STORAGE_KEY);
   window.location.href = './register/register.html';
 }
 
 function init() {
-  const saved = localStorage.getItem(STORAGE_KEY);
-  if (saved) {
-    try {
-      const parsed = JSON.parse(saved);
-      state.pages = Array.isArray(parsed.pages) ? parsed.pages : [];
-      state.activePageId = state.pages.some(p => p.id === parsed.activePageId)
-        ? parsed.activePageId
-        : (state.pages[0]?.id || null);
-    } catch {
-      state.pages = [];
-      state.activePageId = null;
-    }
-  } else {
-    state.pages = [];
-    state.activePageId = null;
+  currentUser = getActiveSessionUser();
+  if (!currentUser) {
+    window.location.href = './register/register.html';
+    return;
   }
 
   renderUserProfile();
   renderEmojiPicker();
-  renderSidebar();
-  renderActivePage();
   bindEvents();
+  window.addEventListener('pagehide', flushPendingFirestoreSave);
+
+  let authRevision = 0;
+  onAuthStateChanged(auth, async (user) => {
+    const revision = ++authRevision;
+    firebaseUser = user;
+    firestoreReady = false;
+    cloudLoadingEl.hidden = false;
+
+    try {
+      if (user) saveStatusEl.textContent = 'Đang tải dữ liệu...';
+      const journalData = user
+        ? await loadFirestoreJournal(user.uid)
+        : loadLocalJournalData();
+      if (revision !== authRevision) return;
+
+      applyJournalData(journalData);
+      firestoreReady = true;
+      lastFirestoreSaveError = '';
+      saveStatusEl.textContent = user ? 'Đã đồng bộ' : 'Đã lưu';
+    } catch (error) {
+      if (revision !== authRevision) return;
+      saveStatusEl.textContent = 'Lỗi đồng bộ';
+      if (user) applyJournalData(loadLocalJournalData({ copyLegacy: false }));
+      alert(`Không thể tải dữ liệu ${user ? 'từ Firestore' : 'trên thiết bị'}: ${error.message}`);
+    } finally {
+      if (revision === authRevision) {
+        renderSidebar();
+        renderActivePage();
+        cloudLoadingEl.hidden = true;
+      }
+    }
+  });
+}
+
+function formatNowTimestamp() {
+  const now = new Date();
+  const timeStr = now.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+  const dateStr = now.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' });
+  return `${dateStr} lúc ${timeStr}`;
+}
+
+function touchActivePage(page) {
+  if (!page) return;
+  page.updatedAt = formatNowTimestamp();
+  pageUpdatedAtEl.textContent = page.updatedAt;
+}
+
+async function persistFirestoreJournal(uid, journalData, revision) {
+  try {
+    await setDoc(doc(db, 'users', uid), journalData, { merge: true });
+    if (revision !== saveRevision) return;
+    lastFirestoreSaveError = '';
+    saveStatusEl.textContent = 'Đã đồng bộ';
+  } catch (error) {
+    if (revision !== saveRevision) return;
+    saveStatusEl.textContent = 'Lỗi đồng bộ';
+    const message =
+      `Không thể lưu dữ liệu lên Firestore (${error.code || 'lỗi'}): ${error.message || 'Không rõ nguyên nhân.'}`;
+    if (message !== lastFirestoreSaveError) alert(message);
+    lastFirestoreSaveError = message;
+  }
+}
+
+function enqueueFirestoreSave(pendingSave) {
+  firestoreSaveQueue = firestoreSaveQueue
+    .catch(() => {})
+    .then(() => persistFirestoreJournal(
+      pendingSave.uid,
+      pendingSave.journalData,
+      pendingSave.revision
+    ));
+  return firestoreSaveQueue;
+}
+
+function flushPendingFirestoreSave() {
+  if (!pendingFirestoreSave) return firestoreSaveQueue;
+  clearTimeout(firestoreSaveTimer);
+  firestoreSaveTimer = null;
+  const pendingSave = pendingFirestoreSave;
+  pendingFirestoreSave = null;
+  return enqueueFirestoreSave(pendingSave);
 }
 
 function saveState() {
+  const journalData = {
+    pages: state.pages,
+    activePageId: state.activePageId
+  };
+
+  if (firebaseUser) {
+    if (!firestoreReady) {
+      saveStatusEl.textContent = 'Chưa tải dữ liệu';
+      return false;
+    }
+
+    const uid = firebaseUser.uid;
+    const revision = ++saveRevision;
+    saveStatusEl.textContent = 'Đang đồng bộ...';
+    clearTimeout(firestoreSaveTimer);
+    pendingFirestoreSave = { uid, journalData, revision };
+    firestoreSaveTimer = setTimeout(flushPendingFirestoreSave, 350);
+    return true;
+  }
+
   saveStatusEl.textContent = 'Đang lưu...';
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({
-      pages: state.pages,
-      activePageId: state.activePageId
-    }));
+    localStorage.setItem(getJournalStorageKey(), JSON.stringify(journalData));
   } catch (error) {
     saveStatusEl.textContent = 'Không thể lưu';
-    alert('Ảnh bìa này quá lớn để lưu trên thiết bị. Hãy thử chọn ảnh nhỏ hơn.');
-    return;
+    alert(`Không thể lưu trên thiết bị: ${error.message}`);
+    return false;
   }
   setTimeout(() => {
     saveStatusEl.textContent = 'Đã lưu';
   }, 250);
+  return true;
 }
 
 function getActivePage() {
@@ -154,17 +351,13 @@ function getActivePage() {
 }
 
 function createNewJournal() {
-  const now = new Date();
-  const timeStr = now.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
-  const dateStr = now.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' });
-
   const newPage = {
     id: 'journal-' + Date.now(),
     title: '',
     emoji: EMOJIS[Math.floor(Math.random() * EMOJIS.length)],
     tag: 'Nhật ký',
     coverIndex: Math.floor(Math.random() * COVER_GRADIENTS.length),
-    updatedAt: `${dateStr} lúc ${timeStr}`,
+    updatedAt: formatNowTimestamp(),
     blocks: [
       { id: 'b-' + Date.now(), type: 'p', content: '' }
     ]
@@ -185,9 +378,16 @@ function renderEmojiPicker() {
 }
 
 function renderSidebar() {
-  const filtered = state.pages.filter(p =>
-    (p.title || 'Nhật ký chưa đặt tên').toLowerCase().includes(state.searchQuery.toLowerCase())
-  );
+  const query = state.searchQuery.trim().toLowerCase();
+  const filtered = state.pages.filter(p => {
+    if (!query) return true;
+    const titleMatch = (p.title || 'Nhật ký chưa đặt tên').toLowerCase().includes(query);
+    const contentMatch = Array.isArray(p.blocks) && p.blocks.some(b =>
+      (b.content || '').toLowerCase().includes(query)
+    );
+    return titleMatch || contentMatch;
+  });
+
   pageCountLabel.textContent = filtered.length;
 
   if (filtered.length === 0) {
@@ -204,7 +404,7 @@ function renderSidebar() {
   pageListEl.innerHTML = filtered.map(page => `
     <div class="page-item ${page.id === state.activePageId ? 'active' : ''}" data-id="${page.id}">
       <div class="page-item-left">
-        <span>${page.emoji}</span>
+        <span>${page.emoji || '\u{1F56F}\uFE0F'}</span>
         <span class="page-item-title">${escapeHtml(page.title || 'Nhật ký chưa đặt tên')}</span>
       </div>
       <div class="page-item-actions">
@@ -233,13 +433,14 @@ function renderActivePage() {
   if (page.coverImage) {
     pageCoverEl.style.background = `url("${page.coverImage}") center / cover no-repeat`;
   } else {
-    pageCoverEl.style.background = COVER_GRADIENTS[page.coverIndex % COVER_GRADIENTS.length];
+    pageCoverEl.style.background = COVER_GRADIENTS[(page.coverIndex || 0) % COVER_GRADIENTS.length];
   }
-  pageIconBtn.textContent = page.emoji;
-  pageTitleInput.value = page.title;
+  const safeEmoji = page.emoji || '\u{1F56F}\uFE0F';
+  pageIconBtn.textContent = safeEmoji;
+  pageTitleInput.value = page.title || '';
   pageTagEl.textContent = page.tag || 'Nhật ký';
   pageUpdatedAtEl.textContent = page.updatedAt || 'Vừa tạo';
-  topbarEmoji.textContent = page.emoji;
+  topbarEmoji.textContent = safeEmoji;
   topbarTitle.textContent = page.title || 'Nhật ký chưa đặt tên';
 
   blocksContainer.innerHTML = '';
@@ -248,6 +449,43 @@ function renderActivePage() {
   });
 
   updateWordCount();
+}
+
+function tryConvertMarkdownShortcut(block, text) {
+  if (block.type !== 'p') return false;
+  const rules = [
+    { prefix: '# ', type: 'h1' },
+    { prefix: '## ', type: 'h2' },
+    { prefix: '[] ', type: 'todo' },
+    { prefix: '[ ] ', type: 'todo' },
+    { prefix: '- [ ] ', type: 'todo' },
+    { prefix: '> ', type: 'quote' },
+    { prefix: '! ', type: 'callout' }
+  ];
+
+  for (const rule of rules) {
+    if (text.startsWith(rule.prefix)) {
+      block.type = rule.type;
+      block.content = text.slice(rule.prefix.length);
+      touchActivePage(getActivePage());
+      saveState();
+      renderActivePage();
+      focusBlock(block.id);
+      return true;
+    }
+  }
+
+  if (text.trim() === '---') {
+    block.type = 'divider';
+    block.content = '';
+    touchActivePage(getActivePage());
+    saveState();
+    renderActivePage();
+    insertBlockAfter(block.id, 'p');
+    return true;
+  }
+
+  return false;
 }
 
 function createBlockElement(block) {
@@ -278,6 +516,7 @@ function createBlockElement(block) {
     checkbox.addEventListener('change', () => {
       block.checked = checkbox.checked;
       row.classList.toggle('checked', block.checked);
+      touchActivePage(getActivePage());
       saveState();
     });
     row.appendChild(checkbox);
@@ -286,7 +525,7 @@ function createBlockElement(block) {
   if (block.type === 'callout') {
     const icon = document.createElement('span');
     icon.className = 'callout-icon';
-    icon.textContent = '💡';
+    icon.textContent = '\u{1F4A1}';
     row.appendChild(icon);
   }
 
@@ -298,7 +537,10 @@ function createBlockElement(block) {
 
   content.addEventListener('input', () => {
     const text = content.innerText;
+    if (tryConvertMarkdownShortcut(block, text)) return;
+
     block.content = text;
+    touchActivePage(getActivePage());
     updateWordCount();
     saveState();
 
@@ -313,8 +555,17 @@ function createBlockElement(block) {
     if (e.key === 'Enter' && !e.shiftKey && block.type !== 'code') {
       e.preventDefault();
       closeSlashMenu();
-      insertBlockAfter(block.id, 'p');
+      const nextType = block.type === 'todo' && content.innerText.trim() !== '' ? 'todo' : 'p';
+      insertBlockAfter(block.id, nextType);
     } else if (e.key === 'Backspace' && content.innerText.trim() === '') {
+      if (block.type !== 'p') {
+        e.preventDefault();
+        block.type = 'p';
+        saveState();
+        renderActivePage();
+        focusBlock(block.id);
+        return;
+      }
       const page = getActivePage();
       if (page && page.blocks.length > 1) {
         e.preventDefault();
@@ -352,9 +603,10 @@ function appendBlock(type) {
     checked: false
   };
   page.blocks.push(newBlock);
+  touchActivePage(page);
   saveState();
   renderActivePage();
-  focusBlock(newBlock.id);
+  if (type !== 'divider') focusBlock(newBlock.id);
 }
 
 function insertBlockAfter(targetId, type) {
@@ -368,9 +620,10 @@ function insertBlockAfter(targetId, type) {
     checked: false
   };
   page.blocks.splice(idx + 1, 0, newBlock);
+  touchActivePage(page);
   saveState();
   renderActivePage();
-  focusBlock(newBlock.id);
+  if (type !== 'divider') focusBlock(newBlock.id);
 }
 
 function deleteBlock(blockId, focusPrev = false) {
@@ -383,6 +636,7 @@ function deleteBlock(blockId, focusPrev = false) {
   if (page.blocks.length === 0) {
     page.blocks.push({ id: 'b-' + Date.now(), type: 'p', content: '' });
   }
+  touchActivePage(page);
   saveState();
   renderActivePage();
   if (focusPrev && prevBlock) {
@@ -430,7 +684,7 @@ function updateWordCount() {
 }
 
 function escapeHtml(str) {
-  return str.replace(/[&<>"']/g, m => ({
+  return String(str).replace(/[&<>"']/g, m => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   }[m]));
 }
@@ -446,11 +700,11 @@ function resizeCoverImage(file) {
     reader.onload = () => {
       const image = new Image();
       image.onload = () => {
-        const maxWidth = 1600;
-        const maxHeight = 900;
+        const maxWidth = 1280;
+        const maxHeight = 720;
         const scale = Math.min(maxWidth / image.width, maxHeight / image.height, 1);
-        const width = Math.round(image.width * scale);
-        const height = Math.round(image.height * scale);
+        const width = Math.max(1, Math.round(image.width * scale));
+        const height = Math.max(1, Math.round(image.height * scale));
         const canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
@@ -459,7 +713,7 @@ function resizeCoverImage(file) {
         context.fillStyle = '#1C1B19';
         context.fillRect(0, 0, width, height);
         context.drawImage(image, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
+        resolve(canvas.toDataURL('image/jpeg', 0.78));
       };
       image.onerror = () => reject(new Error('Không thể đọc ảnh này.'));
       image.src = reader.result;
@@ -494,6 +748,7 @@ function startRenamePage(pageId) {
     if (!cancel) {
       const nextTitle = input.value.trim();
       page.title = nextTitle;
+      touchActivePage(page);
       saveState();
       if (page.id === state.activePageId) {
         pageTitleInput.value = nextTitle;
@@ -529,6 +784,9 @@ function bindEvents() {
   };
   document.getElementById('toggleSidebarInner').addEventListener('click', closeSidebar);
   openBtn.addEventListener('click', openSidebar);
+  if (window.matchMedia('(max-width: 768px)').matches) {
+    closeSidebar();
+  }
 
   let touchStart = null;
   sidebar.addEventListener('touchstart', (event) => {
@@ -568,6 +826,10 @@ function bindEvents() {
     const delId = e.target.dataset.delete;
     if (delId) {
       e.stopPropagation();
+      const target = state.pages.find(p => p.id === delId);
+      const name = target?.title || 'Nhật ký chưa đặt tên';
+      if (!confirm(`Bạn có chắc muốn xóa "${name}" không?`)) return;
+
       state.pages = state.pages.filter(p => p.id !== delId);
       if (state.activePageId === delId) {
         state.activePageId = state.pages[0]?.id || null;
@@ -608,6 +870,7 @@ function bindEvents() {
     if (!page) return;
     page.title = e.target.value;
     topbarTitle.textContent = page.title || 'Nhật ký chưa đặt tên';
+    touchActivePage(page);
     updateWordCount();
     saveState();
     renderSidebar();
@@ -622,9 +885,12 @@ function bindEvents() {
     const file = e.target.files?.[0];
     if (!page || !file) return;
 
+    const previousCover = page.coverImage;
     try {
       page.coverImage = await resizeCoverImage(file);
-      saveState();
+      if (!saveState()) {
+        page.coverImage = previousCover;
+      }
       renderActivePage();
     } catch (error) {
       alert(error.message);
@@ -644,6 +910,7 @@ function bindEvents() {
     if (emoji && page) {
       page.emoji = emoji;
       emojiPopover.classList.remove('open');
+      touchActivePage(page);
       saveState();
       renderSidebar();
       renderActivePage();
@@ -671,6 +938,7 @@ function bindEvents() {
     if (block) {
       block.type = newType;
       block.content = '';
+      touchActivePage(page);
       saveState();
       renderActivePage();
       if (newType !== 'divider') focusBlock(block.id);

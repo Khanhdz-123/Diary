@@ -11,6 +11,9 @@
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
 </head>
 <body>
+  <div class="cloud-loading" id="cloudLoading" role="status" aria-live="polite">
+    Đang tải dữ liệu...
+  </div>
   <aside class="sidebar" id="sidebar">
     <div class="workspace-header">
       <div class="workspace-brand" title="Không gian nhật ký cá nhân">
@@ -30,7 +33,7 @@
           <circle cx="11" cy="11" r="8"></circle>
           <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
         </svg>
-        <input type="text" id="searchInput" placeholder="Tìm nhật ký..." />
+        <input type="text" id="searchInput" placeholder="Tìm tiêu đề hoặc nội dung..." />
       </div>
     </div>
 
@@ -45,6 +48,7 @@
       <button class="new-page-btn" id="createPageBtn" type="button">
         <span>+</span> Tạo nhật ký mới
       </button>
+
       <div class="user-account-box" id="userAccountBox">
         <div class="user-profile-row">
           <div class="user-avatar" id="userAvatar">N</div>
@@ -118,7 +122,7 @@
         <div class="page-meta-bar">
           <span class="meta-tag" id="pageTag">Nhật ký</span>
           <span id="pageUpdatedAt">Vừa tạo</span>
-          <span>• Gõ <strong>/</strong> để mở menu chèn khối</span>
+          <span>• Gõ <strong>/</strong> hoặc <strong>#</strong>, <strong>##</strong>, <strong>[]</strong>, <strong>&gt;</strong> để định dạng nhanh</span>
         </div>
 
         <div class="blocks-container" id="blocksContainer"></div>
@@ -150,6 +154,6 @@
     <button class="slash-item" type="button" data-type="divider"><span class="slash-badge">—</span> Đường phân cách</button>
   </div>
 
-  <script src="script.js"></script>
+  <script type="module" src="script.js"></script>
 </body>
 </html>

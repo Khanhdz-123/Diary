@@ -46,6 +46,21 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+.cloud-loading {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  background: var(--bg-main);
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+
+.cloud-loading[hidden] {
+  display: none;
+}
+
 /* Custom Scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
