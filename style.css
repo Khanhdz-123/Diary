@@ -88,13 +88,12 @@ body {
   border-right: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
-  transition: transform 0.25s ease, width 0.25s ease, min-width 0.25s ease;
+  transition: margin-left 0.25s ease;
   z-index: 20;
 }
 
 .sidebar.collapsed {
-  width: 0;
-  min-width: 0;
+  margin-left: -268px;
   overflow: hidden;
   border-right: none;
 }
@@ -1058,5 +1057,11 @@ body {
 
   .page-title-input {
     font-size: 28px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar {
+    transition: none;
   }
 }
